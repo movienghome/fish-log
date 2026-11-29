@@ -16,13 +16,75 @@ if (!cfg || !cfg.apiKey) {
 }
 
 async function start() {
-  const [{ initializeApp }, A, F] = await Promise.all([
+  const [{ initializeApp }, A, F0] = await Promise.all([
     import(base + 'firebase-app.js'), import(base + 'firebase-auth.js'), import(base + 'firebase-firestore.js')]);
   const app = initializeApp(cfg);
   const auth = A.getAuth(app);
   let fs;
-  try { fs = F.initializeFirestore(app, { localCache: F.persistentLocalCache({ tabManager: F.persistentMultipleTabManager() }) }); }
-  catch (e) { fs = F.getFirestore(app); }
+  try { fs = F0.initializeFirestore(app, { localCache: F0.persistentLocalCache({ tabManager: F0.persistentMultipleTabManager() }) }); }
+  catch (e) { fs = F0.getFirestore(app); }
+
+  /* ---------- 읽기 계량·보고 (11/29) ----------
+     같은 Firebase 프로젝트를 쓰는 앱(씩씩·포켓 노트·어항 일지)이 하루 읽기 한도(5만)를 누가 쓰는지 찾으려고,
+     이 앱이 읽은 문서 수를 시간별로 세어 data/users/{uid}/readstat/{기기}-{앱} 문서 하나에 덮어씀(쌓이지 않음 · 30분에 한 번·화면을 숨길 때).
+     씩씩 '📋 진단 복사'가 이 문서들을 모아 앱별·시간별 표로 보여 줌. 앱 동작은 바꾸지 않음(세기만 함).
+     세는 법은 씩씩 backend.js와 같음: 실시간 연결이 30분 넘게 끊겼다 이어지면 결과 전부를 읽은 것으로 셈. */
+  function readMeter(APP, BETAF, getUid, F0, getFs) {
+    const NSX = BETAF ? 'b' : '', P = 'rs-' + APP + NSX + '-';
+    const lsG = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+    const lsS = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+    let dev = lsG('rs-dev'); if (!dev) { dev = Math.random().toString(36).slice(2, 7); lsS('rs-dev', dev); }
+    const ua = (() => { const u = navigator.userAgent;
+      const os = /iPad/.test(u) || (/Macintosh/.test(u) && navigator.maxTouchPoints > 1) ? 'iPad' : /iPhone/.test(u) ? 'iPhone' : /Android/.test(u) ? 'Android' : /Windows/.test(u) ? 'Win' : /Mac/.test(u) ? 'Mac' : 'etc';
+      const br = /Whale/.test(u) ? 'Whale' : /Edg\//.test(u) ? 'Edge' : /Chrome/.test(u) ? 'Chrome' : /Safari/.test(u) ? 'Safari' : 'etc'; return os + '-' + br; })();
+    const hourKey = () => { const d = new Date(); return String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0') + 'T' + String(d.getHours()).padStart(2, '0'); };
+    const hours = () => { try { return JSON.parse(lsG(P + 'hour') || '{}'); } catch (e) { return {}; } };
+    let dirty = false, lastRep = 0; const T0 = Date.now();
+    const count = n => { if (!(n > 0)) return; try { const H = hours(), k = hourKey(); H[k] = (H[k] || 0) + n; const ks = Object.keys(H);
+      if (ks.length > 48) for (const x of ks.slice(0, ks.length - 48)) delete H[x]; lsS(P + 'hour', JSON.stringify(H)); dirty = true; } catch (e) {} };
+    const LIVE = {}, SIZE = {};
+    const aliveG = k => +lsG(P + 'alive-' + k) || 0, aliveS = (k, t) => lsS(P + 'alive-' + k, String(t || Date.now()));
+    const label = r => { try { let p = r.path, q = '';
+      if (!p && r._query && r._query.path && r._query.path.canonicalString) { p = r._query.path.canonicalString(); q = '#q'; }
+      return String(p || '?').replace(/data\/users\/[^/]+/, '~').replace(/\//g, ':') + q; } catch (e) { return '?'; } };
+    // 실시간 칸 하나의 스냅샷을 셈. 캐시에서 온 것은 연결이 끊긴 것으로 보고 안 셈.
+    const snap = (k, s) => { try {
+      const isQ = typeof s.docChanges === 'function';
+      if (s.metadata && s.metadata.fromCache) { if (LIVE[k]) { LIVE[k] = false; aliveS(k); } return; }
+      const size = isQ ? s.size : 1;
+      const changed = isQ ? s.docChanges().filter(c => !(c.doc.metadata && c.doc.metadata.hasPendingWrites)).length : (s.metadata && s.metadata.hasPendingWrites ? 0 : 1);
+      SIZE[k] = size;
+      if (!LIVE[k]) { LIVE[k] = true; const gap = Date.now() - aliveG(k); aliveS(k); count(gap <= 1800000 ? changed : Math.max(size, changed)); return; }
+      count(changed); } catch (e) {} };
+    const markAll = t => { for (const k in LIVE) if (LIVE[k]) aliveS(k, t); };
+    let lastTick = Date.now();
+    setInterval(() => { const now = Date.now(), gap = now - lastTick;
+      // 기기가 잠들었다 깸: 그동안 연결이 끊겼으니 30분 넘었으면 다시 읽기로 셈
+      if (gap > 120000) { for (const k in LIVE) if (LIVE[k]) { if (gap > 1800000) count(SIZE[k] || 0); aliveS(k, now); } }
+      else if (!document.hidden) markAll(now);
+      lastTick = now; maybeReport(false); }, 30000);
+    addEventListener('pagehide', () => markAll()); document.addEventListener('visibilitychange', () => { if (document.hidden) { markAll(); maybeReport(true); } });
+    const ro = n => Math.max(1, n | 0);
+    const F = { ...F0,
+      getDoc: async (...a) => { const s = await F0.getDoc(...a); try { if (!(s.metadata && s.metadata.fromCache)) count(1); } catch (e) {} return s; },
+      getDocs: async (...a) => { const s = await F0.getDocs(...a); try { if (!(s.metadata && s.metadata.fromCache)) count(ro(s.size)); } catch (e) {} return s; },
+      onSnapshot: (ref, ...a) => { const i = a.findIndex(x => typeof x === 'function'); if (i < 0) return F0.onSnapshot(ref, ...a);
+        const k = label(ref), f = a[i]; a[i] = s => { snap(k, s); return f(s); }; return F0.onSnapshot(ref, ...a); } };
+    if (F0.getDocFromServer) F.getDocFromServer = async (...a) => { const s = await F0.getDocFromServer(...a); count(1); return s; };
+    if (F0.getDocsFromServer) F.getDocsFromServer = async (...a) => { const s = await F0.getDocsFromServer(...a); count(ro(s.size)); return s; };
+    function report() {
+      const uid = getUid(), fs = getFs(); if (!uid || !fs) return;
+      lastRep = Date.now(); dirty = false;
+      const sizes = {}; for (const k in SIZE) sizes[k] = SIZE[k];
+      F0.setDoc(F0.doc(fs, `data/users/${uid}/readstat/${dev}-${APP}${NSX}`), { app: APP, beta: !!BETAF, dev, ua, hours: hours(), sizes, at: Date.now(), atText: new Date().toLocaleString('ko-KR') }).catch(() => {});
+    }
+    function maybeReport(hide) {
+      const now = Date.now(); if (!getUid()) return;
+      if (!lastRep) { if (hide || now - T0 >= 90000) report(); return; }   // 첫 보고: 연 지 90초 뒤(듣는 칸 크기가 채워진 뒤)
+      if (dirty && now - lastRep >= (hide ? 5 * 60000 : 30 * 60000)) report(); }
+    return { F, report, dev, ua };
+  }
+  const RM = readMeter('fish', BETA, () => uid, F0, () => fs); const F = RM.F;
 
   /* ---------- login screen ---------- */
   let signup = false;
