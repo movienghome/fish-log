@@ -53,7 +53,7 @@ async function start() {
       if (s.metadata && s.metadata.fromCache) { if (LIVE[k]) { LIVE[k] = false; aliveS(k); } return; }
       const size = isQ ? s.size : 1;
       const changed = isQ ? s.docChanges().filter(c => !(c.doc.metadata && c.doc.metadata.hasPendingWrites)).length : (s.metadata && s.metadata.hasPendingWrites ? 0 : 1);
-      SIZE[k] = size;
+      SIZE[k] = size; lsS(P + 'sizes', JSON.stringify(SIZE));   // 한도가 차서 보고가 막혀도 씩씩 진단이 이 기기에서 바로 읽도록
       if (!LIVE[k]) { LIVE[k] = true; const gap = Date.now() - aliveG(k); aliveS(k); count(gap <= 1800000 ? changed : Math.max(size, changed)); return; }
       count(changed); } catch (e) {} };
     const markAll = t => { for (const k in LIVE) if (LIVE[k]) aliveS(k, t); };
