@@ -43,6 +43,9 @@ async function start() {
     const count = n => { if (!(n > 0)) return; try { const H = hours(), k = hourKey(); H[k] = (H[k] || 0) + n; const ks = Object.keys(H);
       if (ks.length > 48) for (const x of ks.slice(0, ks.length - 48)) delete H[x]; lsS(P + 'hour', JSON.stringify(H)); dirty = true; } catch (e) {} };
     const LIVE = {}, SIZE = {};
+    // 큰 읽기 사건(한 번에 50건 이상)을 따로 60개까지 남김 — 씩씩 진단 복사가 이 기기에서 바로 읽어 보여 줌
+    const big = (k, n, gapMs) => { try { if (!(n >= 50)) return; const L = JSON.parse(lsG(P + 'big') || '[]'), d = new Date(), p2 = x => String(x).padStart(2, '0');
+      L.push(p2(d.getMonth() + 1) + '/' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ' ' + k + ' ' + n + '건' + (gapMs != null ? ' · 끊겨 있던 ' + Math.round(gapMs / 60000) + '분' : '') + (document.hidden ? ' (숨김)' : '')); lsS(P + 'big', JSON.stringify(L.slice(-60))); } catch (e) {} };
     const aliveG = k => +lsG(P + 'alive-' + k) || 0, aliveS = (k, t) => lsS(P + 'alive-' + k, String(t || Date.now()));
     const label = r => { try { let p = r.path, q = '';
       if (!p && r._query && r._query.path && r._query.path.canonicalString) { p = r._query.path.canonicalString(); q = '#q'; }
@@ -54,13 +57,13 @@ async function start() {
       const size = isQ ? s.size : 1;
       const changed = isQ ? s.docChanges().filter(c => !(c.doc.metadata && c.doc.metadata.hasPendingWrites)).length : (s.metadata && s.metadata.hasPendingWrites ? 0 : 1);
       SIZE[k] = size; lsS(P + 'sizes', JSON.stringify(SIZE));   // 한도가 차서 보고가 막혀도 씩씩 진단이 이 기기에서 바로 읽도록
-      if (!LIVE[k]) { LIVE[k] = true; const gap = Date.now() - aliveG(k); aliveS(k); count(gap <= 1800000 ? changed : Math.max(size, changed)); return; }
-      count(changed); } catch (e) {} };
+      if (!LIVE[k]) { LIVE[k] = true; const gap = Date.now() - aliveG(k); aliveS(k); { const n = gap <= 1800000 ? changed : Math.max(size, changed); count(n); big(k, n, gap < 1e12 ? gap : null); } return; }
+      count(changed); big(k, changed, null); } catch (e) {} };
     const markAll = t => { for (const k in LIVE) if (LIVE[k]) aliveS(k, t); };
     let lastTick = Date.now();
     setInterval(() => { const now = Date.now(), gap = now - lastTick;
       // 기기가 잠들었다 깸: 그동안 연결이 끊겼으니 30분 넘었으면 다시 읽기로 셈
-      if (gap > 120000) { for (const k in LIVE) if (LIVE[k]) { if (gap > 1800000) count(SIZE[k] || 0); aliveS(k, now); } }
+      if (gap > 120000) { for (const k in LIVE) if (LIVE[k]) { if (gap > 1800000) { count(SIZE[k] || 0); big(k + ' (잠들었다 깸)', SIZE[k] || 0, gap); } aliveS(k, now); } }
       else if (!document.hidden) markAll(now);
       lastTick = now; maybeReport(false); }, 30000);
     addEventListener('pagehide', () => markAll()); document.addEventListener('visibilitychange', () => { if (document.hidden) { markAll(); maybeReport(true); } });
