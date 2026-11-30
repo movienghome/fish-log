@@ -26,7 +26,7 @@ async function start() {
 
   /* ---------- 읽기 계량·보고 (11/29) ----------
      같은 Firebase 프로젝트를 쓰는 앱(씩씩·포켓 노트·어항 일지)이 하루 읽기 한도(5만)를 누가 쓰는지 찾으려고,
-     이 앱이 읽은 문서 수를 시간별로 세어 data/users/{uid}/readstat/{기기}-{앱} 문서 하나에 덮어씀(쌓이지 않음 · 30분에 한 번·화면을 숨길 때).
+     이 앱이 읽은 문서 수를 시간별로 세어 data/users/{uid}/readstat/s/{기기}-{앱} 문서 하나에 덮어씀(쌓이지 않음 · 30분에 한 번·화면을 숨길 때).
      씩씩 '📋 진단 복사'가 이 문서들을 모아 앱별·시간별 표로 보여 줌. 앱 동작은 바꾸지 않음(세기만 함).
      세는 법은 씩씩 backend.js와 같음: 실시간 연결이 30분 넘게 끊겼다 이어지면 결과 전부를 읽은 것으로 셈. */
   function readMeter(APP, BETAF, getUid, F0, getFs) {
@@ -76,7 +76,7 @@ async function start() {
       const uid = getUid(), fs = getFs(); if (!uid || !fs) return;
       lastRep = Date.now(); dirty = false;
       const sizes = {}; for (const k in SIZE) sizes[k] = SIZE[k];
-      F0.setDoc(F0.doc(fs, `data/users/${uid}/readstat/${dev}-${APP}${NSX}`), { app: APP, beta: !!BETAF, dev, ua, hours: hours(), sizes, at: Date.now(), atText: new Date().toLocaleString('ko-KR') }).catch(() => {});
+      F0.setDoc(F0.doc(fs, `data/users/${uid}/readstat/s/${dev}-${APP}${NSX}`), { app: APP, beta: !!BETAF, dev, ua, hours: hours(), sizes, at: Date.now(), atText: new Date().toLocaleString('ko-KR') }).catch(() => {});
     }
     function maybeReport(hide) {
       const now = Date.now(); if (!getUid()) return;
