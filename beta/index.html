@@ -739,9 +739,10 @@ function tankVolume(tankId){
   return {v: Math.round(a * b * c * 0.85 * 0.9 / 100) / 10, est:true};
 }
 function pctOf(l){
-  if (num(l.pct) != null) return num(l.pct);
   const L = num(l.liters), vol = tankVolume(l.tankId)?.v;
-  return L != null && vol ? Math.round(L / vol * 100) : null;
+  if (l.pctAuto && L != null && vol) return Math.min(100, Math.round(L / vol * 100));
+  if (num(l.pct) != null) return num(l.pct);
+  return L != null && vol ? Math.min(100, Math.round(L / vol * 100)) : null;
 }
 function litersOf(l){
   if (num(l.liters) != null) return {v:num(l.liters), est:false};
@@ -1610,7 +1611,7 @@ function openLogForm(prefill = {}, opt = {}){
     const form = sh.querySelector("#logForm");
     // several kinds in one go: "sel" is what will be saved, "type" is the one on screen, "bags" hold the others
     let sel = [v.type], touched = false; const bags = {}, implicit = !prefill.type && !qe;
-    const park = () => { bags[type] = {...bag, ...collectFields(type, form, {...bag, type}), type}; if (type === "clean") bags.clean.pctAuto = pctAuto; };
+    const park = () => { bags[type] = {...bag, ...collectFields(type, form, {...bag, type}), type}; if (type === "clean") { bags.clean.pctAuto = pctAuto; bags.clean.litAuto = litAuto; } };
     const seedType = t => { const b = {type:t}; if (PREFILL_FROM_LAST.includes(t)) { const last = lastOf(form.querySelector("#tankId").value, t); if (last) { if (last.pctAuto) b.pctAuto = true; fieldsOf(t).forEach(f => { if (hasVal(last[f.k]) && f.kind !== "text" || (t === "feed" && f.k === "food" && hasVal(last.food))) b[f.k] = clone(last[f.k]); }); } } return b; };
     const drawSel = () => {
       sh.querySelectorAll(".typebtn").forEach(x => { const on = sel.includes(x.dataset.type); x.setAttribute("aria-pressed", on); x.classList.toggle("act", on && sel.length > 1 && x.dataset.type === type); x.style.background = on ? tint(typeOf(x.dataset.type).color, 22) : ""; });
@@ -1618,7 +1619,7 @@ function openLogForm(prefill = {}, opt = {}){
       const bar = sh.querySelector("#selBar");
       bar.innerHTML = editing() ? "" : sel.length > 1 ? `<span>한 번에 저장 ${sel.length}건 ·</span>${sel.map(t => { const ty = typeOf(t); return `<span class="sc ${t === type ? "on" : ""}"><button type="button" data-selgo="${t}" aria-pressed="${t === type}">${esc(ty.emoji)} ${esc(ty.label)}${t === type ? " 입력 중" : ""}</button><button type="button" data-selrm="${t}" aria-label="${esc(ty.label)} 빼기">✕</button></span>`; }).join("")}` : `<span>다른 종류도 누르면 한 번에 같이 기록돼요</span>`;
     };
-    const showType = nt => { type = nt; bag = bags[nt] || seedType(nt); if (nt === "clean") { pctTouched = hasVal(bag.pct) && !bag.pctAuto; pctAuto = !!bag.pctAuto; } redrawFields({...bag, type}); autoPct(); drawSel(); };
+    const showType = nt => { type = nt; bag = bags[nt] || seedType(nt); if (nt === "clean") { wcLast = null; pctAuto = !!bag.pctAuto; litAuto = !!bag.litAuto; } redrawFields({...bag, type}); autoPct(); drawSel(); };
     sh.querySelector("#typeFields").addEventListener("input", () => { touched = true; });
     sh.querySelector("#typeFields").addEventListener("change", () => { touched = true; });
     const drawPhotos = () => {
@@ -1658,7 +1659,7 @@ function openLogForm(prefill = {}, opt = {}){
     sh.addEventListener("pointerdown", e => { const lb = e.target.closest(".seg label"); if (lb) { const i = lb.querySelector("input"); lb.dataset.prev = i && i.checked ? "1" : ""; } }, true);
     sh.addEventListener("click", async e => {
       const segIn = e.target.closest('.seg input[type="radio"]');
-      if (segIn) { const lb = segIn.closest("label"), was = lb?.dataset.prev === "1"; if (lb) lb.dataset.prev = ""; if (was) segIn.checked = false; if (segIn.name === "pct") { const c = form.querySelector("#f_pct-c"); if (c) c.value = ""; pctTouched = segIn.checked; pctAuto = false; autoPct(); } return; }
+      if (segIn) { const lb = segIn.closest("label"), was = lb?.dataset.prev === "1"; if (lb) lb.dataset.prev = ""; if (was) segIn.checked = false; if (segIn.name === "pct") { const c = form.querySelector("#f_pct-c"); if (c) c.value = ""; wcLast = "pct"; pctAuto = false; autoPct(); } return; }
       const fl = e.target.closest("[data-fill]");
       if (fl) { const i = sh.querySelector("#" + fl.dataset.fill); if (i) { if (fl.dataset.append && i.value.trim()) { const names = splitNames(i.value); if (!names.includes(fl.dataset.val)) i.value = [...names, fl.dataset.val].join(", "); } else i.value = fl.dataset.val; } return; }
       const rm = e.target.closest("[data-ph-rm]"); if (rm) { const [p] = photos.splice(Number(rm.dataset.phRm), 1); if (p) removed.push(p.id); drawPhotos(); return; }
@@ -1691,29 +1692,47 @@ function openLogForm(prefill = {}, opt = {}){
       if (act === "f-dup") { const cur = curValues(); delete cur.id; delete cur.created; delete cur.src; cur.date = today(); cur.photos = []; saved = true; closeSheet({noBack:true}); openLogForm(cur); toast("복제했어요. 날짜를 확인하고 저장하세요"); }
       if (act === "f-type-edit") { closeSheet({noBack:true}); state.editType = type; state.editField = ""; go("typeEdit"); }
     });
-    // 환수량(L) → 환수 % 자동 계산
-    let pctTouched = hasVal(v.pct) && !v.pctAuto, pctAuto = !!v.pctAuto;
+    // 환수량 % ↔ L 양방향 자동 계산: 마지막으로 입력한 쪽이 기준이고, 다른 쪽이 따라 바뀐다
+    let wcLast = null, pctAuto = !!v.pctAuto, litAuto = false;
     const autoPct = () => {
       if (type !== "clean") return;
-      const lit = form.querySelector("#f_liters"), c = form.querySelector("#f_pct-c"); if (!lit || !c) return;
+      const lit = form.querySelector("#f_liters"), c = form.querySelector("#f_pct-c"), radios = [...form.querySelectorAll('input[name="pct"]')]; if (!lit || !c) return;
       let hint = sh.querySelector("#pctHint");
       if (!hint) { hint = document.createElement("p"); hint.id = "pctHint"; hint.className = "hint"; hint.style.margin = "4px 0 0"; lit.closest(".f").appendChild(hint); }
-      const L = num(lit.value), vol = tankVolume(form.querySelector("#tankId").value);
-      if (L == null || L <= 0) { hint.textContent = vol ? `물 양 ${vol.v}L ${vol.est ? "(크기로 어림)" : ""} 기준으로 % 를 계산해요` : "어항 편집에서 크기나 물 양을 넣으면 %를 자동으로 계산해요"; if (pctAuto) { c.value = ""; pctAuto = false; } return; }
-      if (!vol) { hint.textContent = "어항 편집에서 크기나 물 양을 넣으면 %를 자동으로 계산해요"; return; }
-      const pct = Math.min(100, Math.round(L / vol.v * 100));
-      if (pctTouched) { hint.innerHTML = `${esc(String(L))}L ≈ ${pct}% <button type="button" class="btn link" id="pctUse">이 값으로</button>`; return; }
-      form.querySelectorAll('input[name="pct"]').forEach(r => r.checked = false); c.value = pct; pctAuto = true;
-      hint.textContent = `${L}L ÷ 물 양 ${vol.v}L${vol.est ? " (크기로 어림, 어항 편집에서 바꿀 수 있어요)" : ""} ≈ ${pct}% 로 자동 입력했어요`;
+      const vol = tankVolume(form.querySelector("#tankId").value);
+      if (!vol) { hint.textContent = "어항 편집에서 크기나 물 양을 넣으면 %와 L를 서로 자동으로 계산해요"; return; }
+      const L = num(lit.value), chk = radios.find(r => r.checked), P = num(chk ? chk.value : c.value);
+      const hasL = L != null && L > 0, hasP = P != null && P > 0, vt = `${vol.v}L${vol.est ? " (크기로 어림)" : ""}`;
+      const base = `물 양 ${vt} 기준 · %와 L 중 하나만 넣으면 다른 쪽이 자동 계산돼요`;
+      const clearAuto = () => { if (pctAuto) { c.value = ""; pctAuto = false; } if (litAuto) { lit.value = ""; litAuto = false; } };
+      if (wcLast === "lit" && !hasL) { clearAuto(); hint.textContent = base; return; }
+      if (wcLast === "pct" && !hasP) { clearAuto(); hint.textContent = base; return; }
+      let src = wcLast;
+      if (!src) { if (hasL && !hasP) src = "lit"; else if (hasP && !hasL) src = "pct"; }
+      if (!src) {
+        if (hasL && hasP) { const ex = Math.min(100, Math.round(L / vol.v * 100)); hint.textContent = Math.abs(ex - P) > 3 ? `${L}L는 물 양 ${vol.v}L 기준 약 ${ex}%예요 (지금 ${P}%). 한쪽을 바꾸면 다른 쪽이 따라 바뀌어요` : `${L}L ÷ 물 양 ${vt} ≈ ${ex}%`; }
+        else { clearAuto(); hint.textContent = base; }
+        return;
+      }
+      if (src === "lit") {
+        const pct = Math.min(100, Math.round(L / vol.v * 100));
+        radios.forEach(r => r.checked = false); c.value = pct; pctAuto = true; litAuto = false;
+        hint.textContent = `${L}L ÷ 물 양 ${vt} ≈ ${pct}% 로 자동 입력했어요`;
+      } else {
+        const l2 = Math.round(P * vol.v / 10) / 10;
+        lit.value = l2; litAuto = true; pctAuto = false;
+        hint.textContent = `${P}% × 물 양 ${vt} ≈ ${l2}L 로 자동 입력했어요`;
+      }
+      if (vol.est) hint.textContent += " · 정확하지 않으면 어항 편집에서 실제 물 양을 넣어 주세요";
     };
     autoPct(); drawSel();
     sh.addEventListener("input", e => {
-      if (e.target.id === "f_pct-c") { if (e.target.value) form.querySelectorAll('input[name="pct"]').forEach(r => r.checked = false); pctTouched = !!e.target.value; pctAuto = false; autoPct(); }
-      if (e.target.id === "f_liters") { pctTouched = false; autoPct(); }
+      if (e.target.id === "f_pct-c") { if (e.target.value) form.querySelectorAll('input[name="pct"]').forEach(r => r.checked = false); wcLast = "pct"; pctAuto = false; autoPct(); }
+      if (e.target.id === "f_liters") { wcLast = "lit"; litAuto = false; autoPct(); }
     });
     sh.addEventListener("change", e => {
-      if (e.target.name === "pct" && e.target.type === "radio") { pctTouched = true; pctAuto = false; autoPct(); }
-      if (e.target.id === "tankId") { drawAlso(); if (form.querySelector("[data-from-tank]")) { bag = {...bag, ...collectFields(type, form, {...bag, type})}; if (bag.toTank === e.target.value) bag.toTank = ""; redrawFields({...bag, type, tankId:e.target.value}); } autoPct(); }
+      if (e.target.name === "pct" && e.target.type === "radio") { wcLast = "pct"; pctAuto = false; autoPct(); }
+      if (e.target.id === "tankId") { if (type === "clean" && !wcLast) wcLast = litAuto ? "pct" : (num(form.querySelector("#f_liters")?.value) > 0 ? "lit" : "pct"); drawAlso(); if (form.querySelector("[data-from-tank]")) { bag = {...bag, ...collectFields(type, form, {...bag, type})}; if (bag.toTank === e.target.value) bag.toTank = ""; redrawFields({...bag, type, tankId:e.target.value}); } autoPct(); }
       if (e.target.id === "stripIn" && e.target.files?.[0]) {
         const file = e.target.files[0], hint = sh.querySelector("#stripHint");
         hint.textContent = "🤖 사진을 읽는 중…";
@@ -1732,7 +1751,7 @@ function openLogForm(prefill = {}, opt = {}){
         })();
       }
     });
-    sh.addEventListener("click", e => { if (e.target.id === "pctUse") { pctTouched = false; autoPct(); }
+    sh.addEventListener("click", e => {
       if (e.target.id === "stripCopy") copyText(STRIP_PROMPT, "질문을 복사했어요. Claude에 붙여 넣고 시험지 사진을 함께 올려 주세요");
       if (e.target.id === "stripApply") {
         const sp = sh.querySelector("#stripPaste"); sp.dataset.applied = sp.value;
@@ -1767,7 +1786,7 @@ function openLogForm(prefill = {}, opt = {}){
         if (t === carrier && photos.length) rec.photos = photos;
         if (v.src) rec.src = v.src;
         if (t === "water") { const td = stripTodo || v.aiTodo; if (td && td.length) rec.aiTodo = td; }
-        if (t === "clean" && pctAuto && hasVal(rec.pct) && hasVal(rec.liters)) rec.pctAuto = true;
+        if (t === "clean") { const fl = multi ? (bags.clean || {}) : {pctAuto, litAuto}; if (fl.litAuto && hasVal(rec.pct)) delete rec.liters; else if (fl.pctAuto && hasVal(rec.pct) && hasVal(rec.liters)) rec.pctAuto = true; }
         Object.keys(rec).forEach(k => { if (!hasVal(rec[k])) delete rec[k]; });
         return rec;
       });
